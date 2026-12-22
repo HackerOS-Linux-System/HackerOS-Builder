@@ -152,7 +152,7 @@ end
 
 fn start_mock(port: int, mode: string) -> string is
     let pidf: string = testutil::tmpdir() + "/pid"
-    shell("(python3 tests/mock_registry.py " + to_string(port) + " " + mode + " >/dev/null 2>&1 & echo $! > '" + pidf + "') ; sleep 1")
+    shell("wren tests/mock_registry.wren start " + to_string(port) + " " + mode + " '" + pidf + "'; sleep 1")
     return pidf
 end
 
@@ -189,6 +189,11 @@ end
 #[test]
 fn test_push_pull_round_trip_basic_auth() is
     push_pull_round_trip(5172, "basic")
+end
+
+#[test]
+fn test_push_retries_after_transient_upload_error() is
+    push_pull_round_trip(5175, "flaky")
 end
 
 #[test]
