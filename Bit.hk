@@ -27,5 +27,5 @@
 --> run => install -Dm755 cache/build/release/hackeros-builder /usr/local/bin/hackeros-builder
 --> description => Zainstaluj zbudowana binarke do /usr/local/bin
 -> selftest
---> run => sh tests/run.sh
+--> run => wren tests/run.wren
 --> description => Uruchom testy jednostkowe (tests/)
