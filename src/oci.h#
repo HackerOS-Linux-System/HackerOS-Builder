@@ -158,8 +158,6 @@ end
 
 ;; ============================ PUSH ============================
 
-fn chunk_size() -> int is return 8388608 end
-
 fn abs_location(reg: registry::Reg, loc: string) -> string is
     if string_starts_with(loc, "http://") || string_starts_with(loc, "https://") is return loc end
     return reg.rg_base + loc
@@ -193,6 +191,10 @@ pub struct BlobRes is
 end
 
 ;; Wysyla jeden blob (pomija istniejacy). Aktualizuje pasek o liczbe bajtow warstwy.
+;;
+;; Caly blob idzie jednym strumieniowym PUT (upload "monolityczny"), bez PATCH z
+;; fragmentami: ghcr.io odrzuca fragment wiekszy niz 4 MiB kodem 416, a warstwa
+;; liczaca gigabajty oznaczalaby setki osobnych zadan.
 fn push_blob(reg: registry::Reg, digest: string, file: string, size: int, bar: prog::Bar, base_done: int, count_in_bar: bool) -> BlobRes is
     let mut b: prog::Bar = bar
     let hu: string = registry::blob_url(reg, digest)
@@ -204,76 +206,41 @@ fn push_blob(reg: registry::Reg, digest: string, file: string, size: int, bar: p
         return BlobRes { bl_err: "", bl_bar: b }
     end
     let up_url: string = reg.rg_base + "/v2/" + reg.rg_repo + "/blobs/uploads/"
-    let post: registry::Resp = request_retry(reg, "POST", up_url, ["Content-Length: 0"], "", false, 300)
-    if post.rs_err != "" is
+    let mut attempt: int = 1
+    while true is
+        ;; kazda proba dostaje nowa sesje uploadu -- po zerwanym PUT stara moze byc niewazna
+        let post: registry::Resp = request_retry(reg, "POST", up_url, ["Content-Length: 0"], "", false, 300)
+        if post.rs_err != "" is
+            registry::resp_free(post)
+            return BlobRes { bl_err: post.rs_err, bl_bar: b }
+        end
+        if post.rs_status != 202 is
+            let e: string = registry::status_error("POST", up_url, post)
+            registry::resp_free(post)
+            return BlobRes { bl_err: e, bl_bar: b }
+        end
+        let raw_loc: string = registry::header_of(post, "location")
         registry::resp_free(post)
-        return BlobRes { bl_err: post.rs_err, bl_bar: b }
-    end
-    if post.rs_status != 202 is
-        let e: string = registry::status_error("POST", up_url, post)
-        registry::resp_free(post)
-        return BlobRes { bl_err: e, bl_bar: b }
-    end
-    let mut loc: string = abs_location(reg, registry::header_of(post, "location"))
-    registry::resp_free(post)
-    if loc == "" is return BlobRes { bl_err: "POST " + up_url + ": brak naglowka Location", bl_bar: b } end
-    if size <= chunk_size() is
-        let put: registry::Resp = request_retry(reg, "PUT", with_digest(loc, digest), ["Content-Type: application/octet-stream"], file, false, 600)
-        if put.rs_err != "" is
+        let loc: string = abs_location(reg, raw_loc)
+        if raw_loc == "" is return BlobRes { bl_err: "POST " + up_url + ": brak naglowka Location", bl_bar: b } end
+        let put: registry::Resp = registry::upload(reg, with_digest(loc, digest), ["Content-Type: application/octet-stream"], file, 900)
+        if transient(put) && attempt < 3 is
             registry::resp_free(put)
-            return BlobRes { bl_err: put.rs_err, bl_bar: b }
-        end
-        if put.rs_status != 201 && put.rs_status != 200 is
-            let e2: string = registry::status_error("PUT", loc, put)
+            ui::warn("Wysylanie blobu " + digest + " nie powiodlo sie (proba " + to_string(attempt) + "/3) -- ponawiam...")
+            sleep_ms(1000 * attempt)
+            attempt += 1
+        else is
+            let mut err: string = ""
+            if put.rs_err != "" is
+                err = put.rs_err
+            else if put.rs_status != 201 && put.rs_status != 200 is
+                err = registry::status_error("PUT", loc, put)
+            end
             registry::resp_free(put)
-            return BlobRes { bl_err: e2, bl_bar: b }
+            if err == "" && count_in_bar is b = prog::set(b, base_done + size) end
+            return BlobRes { bl_err: err, bl_bar: b }
         end
-        registry::resp_free(put)
-        if count_in_bar is b = prog::set(b, base_done + size) end
-        return BlobRes { bl_err: "", bl_bar: b }
     end
-    let chunk_file: string = proc::tmp_path("chunk")
-    let mut off: int = 0
-    let mib: int = 1048576
-    let cs_mib: int = chunk_size() / mib
-    while off < size is
-        let n: int = if size - off < chunk_size() then size - off else chunk_size()
-        let rc: int = sysc::sh("dd if=" + proc::sq(file) + " of=" + proc::sq(chunk_file) + " bs=" + to_string(mib) + " skip=" + to_string(off / mib) + " count=" + to_string(cs_mib) + " 2>/dev/null")
-        if rc != 0 is
-            fsx::remove(chunk_file)
-            return BlobRes { bl_err: "odczyt fragmentu " + file + ": dd zakonczone kodem " + to_string(rc), bl_bar: b }
-        end
-        let hdrs: [string] = ["Content-Type: application/octet-stream", "Content-Range: " + to_string(off) + "-" + to_string(off + n - 1)]
-        let patch: registry::Resp = request_retry(reg, "PATCH", loc, hdrs, chunk_file, false, 600)
-        if patch.rs_err != "" is
-            registry::resp_free(patch)
-            fsx::remove(chunk_file)
-            return BlobRes { bl_err: patch.rs_err, bl_bar: b }
-        end
-        if patch.rs_status != 202 is
-            let e3: string = registry::status_error("PATCH", loc, patch)
-            registry::resp_free(patch)
-            fsx::remove(chunk_file)
-            return BlobRes { bl_err: e3, bl_bar: b }
-        end
-        let nloc: string = registry::header_of(patch, "location")
-        registry::resp_free(patch)
-        if nloc != "" is loc = abs_location(reg, nloc) end
-        off = off + n
-        if count_in_bar is b = prog::set(b, base_done + off) end
-    end
-    fsx::remove(chunk_file)
-    let fin: registry::Resp = request_retry(reg, "PUT", with_digest(loc, digest), ["Content-Length: 0", "Content-Type: application/octet-stream"], "", false, 600)
-    if fin.rs_err != "" is
-        registry::resp_free(fin)
-        return BlobRes { bl_err: fin.rs_err, bl_bar: b }
-    end
-    if fin.rs_status != 201 && fin.rs_status != 200 is
-        let e4: string = registry::status_error("PUT", loc, fin)
-        registry::resp_free(fin)
-        return BlobRes { bl_err: e4, bl_bar: b }
-    end
-    registry::resp_free(fin)
     return BlobRes { bl_err: "", bl_bar: b }
 end
 
