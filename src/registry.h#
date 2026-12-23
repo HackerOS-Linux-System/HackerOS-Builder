@@ -157,6 +157,17 @@ end
 
 ;; Zadanie HTTP. method: GET/HEAD/POST/PUT/PATCH. body_file "" = brak. headers: dodatkowe "Nazwa: wartosc".
 pub fn request(reg: Reg, method: string, url: string, headers: [string], body_file: string, follow: bool, tmo: int) -> Resp is
+    let body_arg: string = if body_file == "" then "" else " --data-binary @" + proc::sq(body_file)
+    return run_request(reg, method, url, headers, body_arg, follow, tmo)
+end
+
+;; PUT z plikiem wysylanym strumieniowo (curl -T). "--data-binary @plik" wczytuje
+;; caly plik do pamieci, co przy warstwie liczacej gigabajty jest niedopuszczalne.
+pub fn upload(reg: Reg, url: string, headers: [string], file: string, tmo: int) -> Resp is
+    return run_request(reg, "PUT", url, headers, " -T " + proc::sq(file), false, tmo)
+end
+
+fn run_request(reg: Reg, method: string, url: string, headers: [string], body_arg: string, follow: bool, tmo: int) -> Resp is
     let body: string = proc::tmp_path("rb")
     let hdrs: string = proc::tmp_path("rh")
     let code: string = proc::tmp_path("rc")
@@ -170,7 +181,7 @@ pub fn request(reg: Reg, method: string, url: string, headers: [string], body_fi
         cmd = cmd + " -H " + proc::sq(headers[i])
         i += 1
     end
-    if body_file != "" is cmd = cmd + " --data-binary @" + proc::sq(body_file) end
+    cmd = cmd + body_arg
     cmd = cmd + " -D " + proc::sq(hdrs) + " -o " + proc::sq(body) + " -w '%{{http_code}}' " + proc::sq(url) + " >" + proc::sq(code) + " 2>" + proc::sq(err)
     ui::debug("http: " + method + " " + url)
     let rc: int = sysc::sh(cmd)
