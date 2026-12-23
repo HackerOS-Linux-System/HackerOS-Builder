@@ -1,4 +1,21 @@
-// curl
+[metadata]
+-> name    => hackeros-builder
+-> version => 0.5
+-> authors => HackerOS Team
+-> license => see upstream
+-> tags    => "hackeros"
+-> bins.hackeros-builder => "bin/hackeros-builder"
 
-> sudo curl -L "https://github.com/HackerOS-Linux-System/HackerOS-Builder/releases/download/v0.2/HackerOS-Builder" -o /tmp/HackerOS-Builder
-> sudo mv /tmp/HackerOS-Builder /usr/bin/HackerOS-Builder && sudo chmod a+x /usr/bin/HackerOS-Builder
+[description]
+-> summary => HackerOS Builder
+
+[specs]
+-> arch => x86_64
+
+[sandbox]
+-> disabled => true
+
+[recipe]
+-> manifest => "HackerOS Builder"
+-> upstream.n1 => "HackerOS-Builder hackeros-builder bin/hackeros-builder"
+-> asset.n1 => "https://github.com/HackerOS-Linux-System/HackerOS-Builder/releases/download/v0.5/hackeros-builder 07c29d4a00bd2ba97702c34482f72b5dfc687afa5d1efb9819c1d59aa55565f9 bin/hackeros-builder"
